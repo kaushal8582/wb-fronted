@@ -124,6 +124,7 @@ export const settingsApi = {
   addPricing: (data) => api.post('/settings/pricing', data),
   updatePricing: (planId, data) => api.put(`/settings/pricing/${planId}`, data),
   deletePricing: (planId) => api.delete(`/settings/pricing/${planId}`),
+  updateAutoReplies: (data) => api.put('/settings/auto-replies', data),
   getPhoneNumbers: () => api.get('/settings/phone-numbers'),
   addPhoneNumber: (data) => api.post('/settings/phone-numbers', data),
   setDefaultPhoneNumber: (phoneNumberId) =>
