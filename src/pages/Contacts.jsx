@@ -83,9 +83,12 @@ export default function Contacts() {
   const [importing, setImporting] = useState(false);
   const [importResult, setImportResult] = useState(null);
 
-  // Multi-sender phone numbers + Send / Bulk Send modal
+  // Multi-sender phone numbers + Templates + Send / Bulk Send modal
   const [senderNumbers, setSenderNumbers] = useState([]);
   const [selectedSenderId, setSelectedSenderId] = useState('');
+  const [templates, setTemplates] = useState([]);
+  const [selectedTemplateKey, setSelectedTemplateKey] = useState('');
+  const [loadingTemplates, setLoadingTemplates] = useState(false);
   const [headerImageUrl, setHeaderImageUrl] = useState('');
   const [sendModalContact, setSendModalContact] = useState(null);
   const [bulkModalOpen, setBulkModalOpen] = useState(false);
@@ -180,6 +183,68 @@ export default function Contacts() {
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    setLoadingTemplates(true);
+    messagesApi
+      .templates()
+      .then((res) => {
+        if (!active) return;
+        const list = (res.data?.templates || []).slice().sort((a, b) => {
+          const aApproved = String(a.status).toUpperCase() === 'APPROVED' ? 0 : 1;
+          const bApproved = String(b.status).toUpperCase() === 'APPROVED' ? 0 : 1;
+          return aApproved - bApproved;
+        });
+        setTemplates(list);
+        if (list.length > 0) {
+          const first =
+            list.find((t) => t.name === 'hindi_template_name' && String(t.status).toUpperCase() === 'APPROVED') ||
+            list.find((t) => String(t.status).toUpperCase() === 'APPROVED') ||
+            list[0];
+          setSelectedTemplateKey(`${first.name}::${first.language}`);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setLoadingTemplates(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const selectedTemplate =
+    templates.find((t) => `${t.name}::${t.language}` === selectedTemplateKey) ||
+    templates[0] ||
+    null;
+
+  const selectedTemplateMeta = (() => {
+    if (!selectedTemplate) {
+      return {
+        hasImageHeader: false,
+        bodyText: '',
+        buttons: [],
+        rateInr: 0.115,
+        status: 'APPROVED',
+      };
+    }
+    const comps = Array.isArray(selectedTemplate.components)
+      ? selectedTemplate.components
+      : [];
+    const headerComp = comps.find((c) => String(c.type).toUpperCase() === 'HEADER');
+    const bodyComp = comps.find((c) => String(c.type).toUpperCase() === 'BODY');
+    const buttonsComp = comps.find((c) => String(c.type).toUpperCase() === 'BUTTONS');
+    const isMarketing = String(selectedTemplate.category).toUpperCase() === 'MARKETING';
+    return {
+      hasImageHeader:
+        Boolean(headerComp) && String(headerComp.format).toUpperCase() === 'IMAGE',
+      bodyText: bodyComp?.text || '',
+      buttons: Array.isArray(buttonsComp?.buttons) ? buttonsComp.buttons : [],
+      rateInr: isMarketing ? 0.8631 : 0.115,
+      status: String(selectedTemplate.status || 'APPROVED').toUpperCase(),
+    };
+  })();
 
   const handleFilterClick = (key) => {
     setActiveFilter(key);
@@ -276,9 +341,14 @@ export default function Contacts() {
       await messagesApi.sendReminder({
         contactId: contact._id,
         senderPhoneNumberId: selectedSenderId || undefined,
+        templateName: selectedTemplate?.name || undefined,
+        languageCode: selectedTemplate?.language || undefined,
+        category: selectedTemplate?.category || undefined,
         headerImageUrl: headerImageUrl.trim() || undefined,
       });
-      toast.success(`Reminder sent to ${contact.name}`);
+      toast.success(
+        `Sent "${selectedTemplate?.name || 'hindi_template_name'}" to ${contact.name}`
+      );
       setSendModalContact(null);
       loadContacts();
     } catch (err) {
@@ -296,11 +366,14 @@ export default function Contacts() {
       const res = await messagesApi.bulkSend({
         contactIds: Array.from(selectedIds),
         senderPhoneNumberId: selectedSenderId || undefined,
+        templateName: selectedTemplate?.name || undefined,
+        languageCode: selectedTemplate?.language || undefined,
+        category: selectedTemplate?.category || undefined,
         headerImageUrl: headerImageUrl.trim() || undefined,
       });
       const { sent, failed, skipped } = res.data;
       toast.success(
-        `Bulk send complete: ${sent} sent, ${failed} failed, ${skipped} skipped`
+        `Bulk send complete (${selectedTemplate?.name || 'hindi_template_name'}): ${sent} sent, ${failed} failed, ${skipped} skipped`
       );
       setBulkModalOpen(false);
       loadContacts();
@@ -708,18 +781,18 @@ export default function Contacts() {
       <Modal
         open={Boolean(sendModalContact)}
         onClose={() => setSendModalContact(null)}
-        title="Send Renewal Reminder"
+        title="Send WhatsApp Template"
         subtitle={
           sendModalContact
             ? `Sending to ${sendModalContact.name} (${formatPhoneDisplay(sendModalContact.phone)})`
             : ''
         }
-        maxWidth="max-w-md"
+        maxWidth="max-w-lg"
       >
         <form onSubmit={handleSingleSend} className="space-y-4">
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1.5">
-              Send From
+              1. Send From (WhatsApp Number)
             </label>
             {senderNumbers.length > 0 ? (
               <select
@@ -740,9 +813,82 @@ export default function Contacts() {
               </p>
             )}
           </div>
+
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1.5">
-              Header Image URL (optional)
+              2. Choose Template
+            </label>
+            {loadingTemplates ? (
+              <div className="h-10 px-3 flex items-center gap-2 text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-lg">
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                Loading Meta templates...
+              </div>
+            ) : templates.length > 0 ? (
+              <select
+                value={selectedTemplateKey}
+                onChange={(e) => setSelectedTemplateKey(e.target.value)}
+                className="w-full h-10 px-3 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+              >
+                {templates.map((tpl) => {
+                  const key = `${tpl.name}::${tpl.language}`;
+                  const comps = tpl.components || [];
+                  const hasImg = comps.some(
+                    (c) => String(c.type).toUpperCase() === 'HEADER' && String(c.format).toUpperCase() === 'IMAGE'
+                  );
+                  const btnCount =
+                    comps.find((c) => String(c.type).toUpperCase() === 'BUTTONS')?.buttons?.length || 0;
+                  const tags = [tpl.category || 'UTILITY', tpl.language || 'en'];
+                  if (hasImg) tags.push('Image');
+                  if (btnCount > 0) tags.push(`${btnCount} Btn`);
+                  if (String(tpl.status).toUpperCase() !== 'APPROVED') {
+                    tags.push(String(tpl.status).toUpperCase());
+                  }
+                  return (
+                    <option key={key} value={key}>
+                      {tpl.name} ({tags.join(' • ')})
+                    </option>
+                  );
+                })}
+              </select>
+            ) : (
+              <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+                Could not sync templates; will use default <span className="font-mono">hindi_template_name</span>.
+              </p>
+            )}
+          </div>
+
+          {selectedTemplate && (
+            <div className="rounded-lg bg-[#EFEAE2] p-3 border border-slate-200/80 space-y-2">
+              <div className="flex items-center justify-between text-[11px] font-medium text-slate-600">
+                <span>Preview • {selectedTemplate.name}</span>
+                <span className="tabular-nums">₹{selectedTemplateMeta.rateInr} / msg</span>
+              </div>
+              <div className="bg-[#DCF8C6] rounded-lg px-3 py-2 text-xs text-slate-800 whitespace-pre-wrap leading-relaxed max-h-28 overflow-y-auto">
+                {selectedTemplateMeta.bodyText || 'Template body preview unavailable'}
+              </div>
+              {selectedTemplateMeta.buttons.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {selectedTemplateMeta.buttons.map((b, i) => (
+                    <span
+                      key={i}
+                      className="px-2 py-0.5 rounded bg-white border border-slate-200 text-[11px] font-medium text-[#00A5F4]"
+                    >
+                      {b.text}
+                    </span>
+                  ))}
+                </div>
+              )}
+              {selectedTemplateMeta.status !== 'APPROVED' && (
+                <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-1">
+                  Warning: This template is currently <strong>{selectedTemplateMeta.status}</strong> on Meta and may fail to send.
+                </p>
+              )}
+            </div>
+          )}
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1.5">
+              3. Header Image URL (optional{selectedTemplateMeta.hasImageHeader ? ' — Image template' : ''})
             </label>
             <input
               type="url"
@@ -752,6 +898,7 @@ export default function Contacts() {
               className="w-full h-10 px-3 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
             />
           </div>
+
           <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-100">
             <button
               type="button"
@@ -770,7 +917,7 @@ export default function Contacts() {
               ) : (
                 <Send className="w-4 h-4" />
               )}
-              Send Reminder
+              Send Message
             </button>
           </div>
         </form>
@@ -780,14 +927,14 @@ export default function Contacts() {
       <Modal
         open={bulkModalOpen}
         onClose={() => setBulkModalOpen(false)}
-        title={`Bulk Send Reminder (${selectedIds.size})`}
-        subtitle="Choose which WhatsApp number should dispatch these reminders."
-        maxWidth="max-w-md"
+        title={`Bulk Send to ${selectedIds.size} Contacts`}
+        subtitle="Pick the sender number and template, then send to all selected users."
+        maxWidth="max-w-lg"
       >
         <form onSubmit={handleBulkSend} className="space-y-4">
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1.5">
-              Send From
+              1. Send From (WhatsApp Number)
             </label>
             {senderNumbers.length > 0 ? (
               <select
@@ -808,13 +955,82 @@ export default function Contacts() {
               </p>
             )}
           </div>
-          <div className="rounded-lg bg-slate-50 border border-slate-200 px-3 py-2.5 text-xs text-slate-600 tabular-nums">
-            Recipients selected: <strong>{selectedIds.size}</strong> • Est. utility cost:{' '}
-            <strong>₹{(selectedIds.size * 0.115).toFixed(3)}</strong>
-          </div>
+
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1.5">
-              Header Image URL (optional)
+              2. Choose Template
+            </label>
+            {loadingTemplates ? (
+              <div className="h-10 px-3 flex items-center gap-2 text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-lg">
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                Loading Meta templates...
+              </div>
+            ) : templates.length > 0 ? (
+              <select
+                value={selectedTemplateKey}
+                onChange={(e) => setSelectedTemplateKey(e.target.value)}
+                className="w-full h-10 px-3 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+              >
+                {templates.map((tpl) => {
+                  const key = `${tpl.name}::${tpl.language}`;
+                  const comps = tpl.components || [];
+                  const hasImg = comps.some(
+                    (c) => String(c.type).toUpperCase() === 'HEADER' && String(c.format).toUpperCase() === 'IMAGE'
+                  );
+                  const btnCount =
+                    comps.find((c) => String(c.type).toUpperCase() === 'BUTTONS')?.buttons?.length || 0;
+                  const tags = [tpl.category || 'UTILITY', tpl.language || 'en'];
+                  if (hasImg) tags.push('Image');
+                  if (btnCount > 0) tags.push(`${btnCount} Btn`);
+                  if (String(tpl.status).toUpperCase() !== 'APPROVED') {
+                    tags.push(String(tpl.status).toUpperCase());
+                  }
+                  return (
+                    <option key={key} value={key}>
+                      {tpl.name} ({tags.join(' • ')})
+                    </option>
+                  );
+                })}
+              </select>
+            ) : (
+              <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+                Could not sync templates; will use default <span className="font-mono">hindi_template_name</span>.
+              </p>
+            )}
+          </div>
+
+          {selectedTemplate && (
+            <div className="rounded-lg bg-[#EFEAE2] p-3 border border-slate-200/80 space-y-2">
+              <div className="flex items-center justify-between text-[11px] font-medium text-slate-600">
+                <span>Preview • {selectedTemplate.name}</span>
+                <span className="tabular-nums">₹{selectedTemplateMeta.rateInr} / msg</span>
+              </div>
+              <div className="bg-[#DCF8C6] rounded-lg px-3 py-2 text-xs text-slate-800 whitespace-pre-wrap leading-relaxed max-h-28 overflow-y-auto">
+                {selectedTemplateMeta.bodyText || 'Template body preview unavailable'}
+              </div>
+              {selectedTemplateMeta.buttons.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {selectedTemplateMeta.buttons.map((b, i) => (
+                    <span
+                      key={i}
+                      className="px-2 py-0.5 rounded bg-white border border-slate-200 text-[11px] font-medium text-[#00A5F4]"
+                    >
+                      {b.text}
+                    </span>
+                  ))}
+                </div>
+              )}
+              {selectedTemplateMeta.status !== 'APPROVED' && (
+                <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-1">
+                  Warning: This template is currently <strong>{selectedTemplateMeta.status}</strong> on Meta and may fail to send.
+                </p>
+              )}
+            </div>
+          )}
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1.5">
+              3. Header Image URL (optional{selectedTemplateMeta.hasImageHeader ? ' — Image template' : ''})
             </label>
             <input
               type="url"
@@ -824,6 +1040,12 @@ export default function Contacts() {
               className="w-full h-10 px-3 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
             />
           </div>
+
+          <div className="rounded-lg bg-slate-50 border border-slate-200 px-3 py-2.5 text-xs text-slate-600 tabular-nums">
+            Recipients selected: <strong>{selectedIds.size}</strong> • Est. cost:{' '}
+            <strong>₹{(selectedIds.size * selectedTemplateMeta.rateInr).toFixed(3)}</strong>
+          </div>
+
           <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-100">
             <button
               type="button"
