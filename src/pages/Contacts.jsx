@@ -13,6 +13,7 @@ import {
   Users,
   ChevronLeft,
   ChevronRight,
+  CalendarDays,
 } from 'lucide-react';
 import {
   contactsApi,
@@ -77,11 +78,19 @@ export default function Contacts() {
   const [form, setForm] = useState(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
 
-  // CSV modal
+  // CSV / Excel modal
   const [csvModalOpen, setCsvModalOpen] = useState(false);
   const [csvFile, setCsvFile] = useState(null);
+  const [importBatchDate, setImportBatchDate] = useState(() => toDateInputValue(new Date()));
   const [importing, setImporting] = useState(false);
   const [importResult, setImportResult] = useState(null);
+
+  // Day-wise import / added filters
+  const [importDateStats, setImportDateStats] = useState({ today: '', yesterday: '', dates: [] });
+  const [dateMode, setDateMode] = useState('all'); // 'all' | 'today' | 'yesterday' | 'custom' | 'single'
+  const [selectedImportDate, setSelectedImportDate] = useState('');
+  const [customFromDate, setCustomFromDate] = useState('');
+  const [customToDate, setCustomToDate] = useState('');
 
   // Multi-sender phone numbers + Templates + Send / Bulk Send modal
   const [senderNumbers, setSenderNumbers] = useState([]);
@@ -114,12 +123,36 @@ export default function Contacts() {
     return () => clearTimeout(timer);
   }, [searchInput]);
 
+  const loadImportDates = useCallback(async () => {
+    try {
+      const res = await contactsApi.importDates();
+      setImportDateStats({
+        today: res.data?.today || '',
+        yesterday: res.data?.yesterday || '',
+        dates: Array.isArray(res.data?.dates) ? res.data.dates : [],
+      });
+    } catch {
+      // non-fatal
+    }
+  }, []);
+
   const loadContacts = useCallback(async () => {
     setLoading(true);
     try {
       const params = { page, limit: 25 };
       if (activeFilter) params.filter = activeFilter;
       if (debouncedSearch.trim()) params.search = debouncedSearch.trim();
+
+      if (dateMode === 'today') {
+        params.addedToday = 'true';
+      } else if (dateMode === 'yesterday' && importDateStats.yesterday) {
+        params.importDate = importDateStats.yesterday;
+      } else if (dateMode === 'single' && selectedImportDate) {
+        params.importDate = selectedImportDate;
+      } else if (dateMode === 'custom') {
+        if (customFromDate) params.fromDate = customFromDate;
+        if (customToDate) params.toDate = customToDate;
+      }
 
       const [contactRes, logsRes] = await Promise.all([
         contactsApi.list(params),
@@ -147,7 +180,21 @@ export default function Contacts() {
     } finally {
       setLoading(false);
     }
-  }, [activeFilter, debouncedSearch, page, toast]);
+  }, [
+    activeFilter,
+    debouncedSearch,
+    dateMode,
+    importDateStats.yesterday,
+    selectedImportDate,
+    customFromDate,
+    customToDate,
+    page,
+    toast,
+  ]);
+
+  useEffect(() => {
+    loadImportDates();
+  }, [loadImportDates]);
 
   useEffect(() => {
     loadContacts();
@@ -390,17 +437,43 @@ export default function Contacts() {
     setImporting(true);
     setImportResult(null);
     try {
-      const res = await contactsApi.importCsv(csvFile);
+      const res = await contactsApi.importCsv(csvFile, importBatchDate || undefined);
       setImportResult(res.data);
       toast.success(
-        `Imported ${res.data.inserted} new, updated ${res.data.updated} contacts`
+        `Imported ${res.data.inserted} new, updated ${res.data.updated} contacts (${res.data.source || 'CSV'})`
       );
+      await loadImportDates();
       loadContacts();
     } catch (err) {
-      toast.error(getApiErrorMessage(err, 'CSV import failed'));
+      toast.error(getApiErrorMessage(err, 'File import failed'));
     } finally {
       setImporting(false);
     }
+  };
+
+  const formatShortDateKey = (dateKey) => {
+    if (!dateKey) return '';
+    if (dateKey === importDateStats.today) return 'Today';
+    if (dateKey === importDateStats.yesterday) return 'Yesterday';
+    const d = new Date(`${dateKey}T00:00:00+05:30`);
+    return Number.isNaN(d.getTime())
+      ? dateKey
+      : d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', timeZone: 'Asia/Kolkata' });
+  };
+
+  const todayCount =
+    importDateStats.dates.find((d) => d.date === importDateStats.today)?.count || 0;
+  const yesterdayCount =
+    importDateStats.dates.find((d) => d.date === importDateStats.yesterday)?.count || 0;
+
+  const handleSelectAllAndSend = () => {
+    const eligible = contacts.filter((c) => !c.optedOut).map((c) => c._id);
+    if (eligible.length === 0) {
+      toast.info('No eligible contacts on this view');
+      return;
+    }
+    setSelectedIds(new Set(eligible));
+    setBulkModalOpen(true);
   };
 
   return (
@@ -421,12 +494,13 @@ export default function Contacts() {
             onClick={() => {
               setCsvFile(null);
               setImportResult(null);
+              setImportBatchDate(importDateStats.today || toDateInputValue(new Date()));
               setCsvModalOpen(true);
             }}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 bg-white text-sm font-medium text-slate-700 hover:bg-slate-50 transition-colors"
           >
             <Upload className="w-4 h-4" />
-            Import CSV
+            Import Excel / CSV
           </button>
           <button
             onClick={openAddModal}
@@ -487,6 +561,124 @@ export default function Contacts() {
               );
             })}
           </div>
+
+          {/* Day-wise Import / Added Date Section */}
+          <div className="pt-3 border-t border-slate-100 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500 mr-1">
+                  <CalendarDays className="w-3.5 h-3.5 text-emerald-600" />
+                  Added / Imported:
+                </span>
+                {[
+                  { key: 'all', label: 'All Dates' },
+                  { key: 'today', label: `Today (${todayCount})` },
+                  { key: 'yesterday', label: `Yesterday (${yesterdayCount})` },
+                  { key: 'custom', label: 'Custom Range' },
+                ].map((opt) => (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => {
+                      setDateMode(opt.key);
+                      setSelectedImportDate('');
+                      setPage(1);
+                    }}
+                    className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors tabular-nums ${
+                      dateMode === opt.key
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              {dateMode !== 'all' && contacts.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleSelectAllAndSend}
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 hover:bg-emerald-100 text-xs font-medium transition-colors"
+                >
+                  <Send className="w-3 h-3" />
+                  Send to All Shown ({contacts.filter((c) => !c.optedOut).length})
+                </button>
+              )}
+            </div>
+
+            {dateMode === 'custom' && (
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <label className="text-slate-500">From:</label>
+                <input
+                  type="date"
+                  value={customFromDate}
+                  onChange={(e) => {
+                    setCustomFromDate(e.target.value);
+                    setPage(1);
+                  }}
+                  className="h-8 px-2.5 rounded-lg border border-slate-200 bg-slate-50 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                />
+                <label className="text-slate-500 ml-1">To:</label>
+                <input
+                  type="date"
+                  value={customToDate}
+                  onChange={(e) => {
+                    setCustomToDate(e.target.value);
+                    setPage(1);
+                  }}
+                  className="h-8 px-2.5 rounded-lg border border-slate-200 bg-slate-50 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                />
+                {(customFromDate || customToDate) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCustomFromDate('');
+                      setCustomToDate('');
+                      setPage(1);
+                    }}
+                    className="text-slate-500 hover:text-slate-800 underline ml-1"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+            )}
+
+            {importDateStats.dates.length > 0 && (
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                <span className="text-[11px] text-slate-400 shrink-0 mr-0.5">By day:</span>
+                {importDateStats.dates.slice(0, 14).map((entry) => {
+                  const isActive =
+                    (dateMode === 'single' && selectedImportDate === entry.date) ||
+                    (dateMode === 'today' && entry.date === importDateStats.today) ||
+                    (dateMode === 'yesterday' && entry.date === importDateStats.yesterday);
+                  return (
+                    <button
+                      key={entry.date}
+                      type="button"
+                      title={`Manual: ${entry.manual} • CSV: ${entry.csv} • Excel: ${entry.excel}`}
+                      onClick={() => {
+                        setDateMode('single');
+                        setSelectedImportDate(entry.date);
+                        setPage(1);
+                      }}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium border shrink-0 transition-colors tabular-nums ${
+                        isActive
+                          ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                          : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      <span>{formatShortDateKey(entry.date)}</span>
+                      <span className="px-1 rounded bg-slate-100 text-slate-700 text-[10px]">
+                        {entry.count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Data Table */}
@@ -504,6 +696,7 @@ export default function Contacts() {
                 </th>
                 <th className="py-3 px-3">Client Name &amp; Phone</th>
                 <th className="py-3 px-3">FSSAI Licence No</th>
+                <th className="py-3 px-3">Added On</th>
                 <th className="py-3 px-3">Expiry Date &amp; Days Left</th>
                 <th className="py-3 px-3">Renewal Status</th>
                 <th className="py-3 px-3">Last Reminded</th>
@@ -513,18 +706,18 @@ export default function Contacts() {
             <tbody className="divide-y divide-slate-100 text-sm">
               {loading ? (
                 <tr>
-                  <td colSpan={7} className="py-12 text-center text-slate-400">
+                  <td colSpan={8} className="py-12 text-center text-slate-400">
                     <Loader2 className="w-5 h-5 animate-spin mx-auto mb-2" />
                     Loading contacts...
                   </td>
                 </tr>
               ) : contacts.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-14 text-center">
+                  <td colSpan={8} className="py-14 text-center">
                     <Users className="w-8 h-8 text-slate-300 mx-auto mb-2" />
                     <p className="text-sm font-medium text-slate-600">No contacts found</p>
                     <p className="text-xs text-slate-400 mt-1">
-                      Add a contact or import a CSV file to get started.
+                      Add a contact or import an Excel / CSV file to get started.
                     </p>
                   </td>
                 </tr>
@@ -564,6 +757,24 @@ export default function Contacts() {
                       </td>
                       <td className="py-3.5 px-3 font-mono text-xs text-slate-700">
                         {contact.licenceNo}
+                      </td>
+                      <td className="py-3.5 px-3 whitespace-nowrap">
+                        <div className="text-xs text-slate-700 tabular-nums">
+                          {contact.importDate
+                            ? formatShortDateKey(contact.importDate)
+                            : formatDate(contact.createdAt)}
+                        </div>
+                        <span
+                          className={`inline-block mt-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium ${
+                            contact.source === 'EXCEL'
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : contact.source === 'CSV'
+                              ? 'bg-blue-50 text-blue-700'
+                              : 'bg-slate-100 text-slate-600'
+                          }`}
+                        >
+                          {contact.source || 'MANUAL'}
+                        </span>
                       </td>
                       <td className="py-3.5 px-3">
                         <div className="text-xs font-medium text-slate-800">
@@ -1070,12 +1281,12 @@ export default function Contacts() {
         </form>
       </Modal>
 
-      {/* CSV Upload Modal */}
+      {/* Excel / CSV Upload Modal */}
       <Modal
         open={csvModalOpen}
         onClose={() => setCsvModalOpen(false)}
-        title="Import Contacts via CSV"
-        subtitle="Bulk upload or update clients using phone number as unique key."
+        title="Import Contacts (Excel / CSV)"
+        subtitle="Upload .xlsx, .xls, or .csv — grouped automatically by Import Date."
       >
         <form onSubmit={handleCsvUpload} className="space-y-4">
           <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 text-xs text-slate-600">
@@ -1085,15 +1296,27 @@ export default function Contacts() {
             </code>
           </div>
 
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1.5">
+              Import Batch Date (defaults to Today)
+            </label>
+            <input
+              type="date"
+              value={importBatchDate}
+              onChange={(e) => setImportBatchDate(e.target.value)}
+              className="w-full h-9 px-3 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+            />
+          </div>
+
           <label className="flex flex-col items-center justify-center gap-2 border-2 border-dashed border-slate-300 hover:border-emerald-400 rounded-xl p-6 cursor-pointer transition-colors bg-slate-50/50">
             <FileSpreadsheet className="w-8 h-8 text-emerald-600" />
             <span className="text-sm font-medium text-slate-700">
-              {csvFile ? csvFile.name : 'Click to select a .csv file'}
+              {csvFile ? csvFile.name : 'Click to select .xlsx, .xls, or .csv file'}
             </span>
-            <span className="text-xs text-slate-400">Max file size: 5 MB</span>
+            <span className="text-xs text-slate-400">Max file size: 10 MB</span>
             <input
               type="file"
-              accept=".csv,text/csv"
+              accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
               className="hidden"
               onChange={(e) => setCsvFile(e.target.files?.[0] || null)}
             />
@@ -1102,7 +1325,7 @@ export default function Contacts() {
           {importResult && (
             <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3.5 text-xs space-y-1">
               <div className="font-semibold text-emerald-800">
-                Import Summary ({importResult.totalRows} rows)
+                Import Summary ({importResult.source || 'CSV'} • {importResult.importDate} • {importResult.totalRows} rows)
               </div>
               <div className="text-emerald-700 tabular-nums">
                 Inserted: {importResult.inserted} • Updated: {importResult.updated} • Failed: {importResult.failed}

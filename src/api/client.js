@@ -90,13 +90,15 @@ export const healthApi = {
 
 export const contactsApi = {
   list: (params) => api.get('/contacts', { params }),
+  importDates: () => api.get('/contacts/import-dates'),
   get: (id) => api.get(`/contacts/${id}`),
   create: (data) => api.post('/contacts', data),
   update: (id, data) => api.put(`/contacts/${id}`, data),
   remove: (id) => api.delete(`/contacts/${id}`),
-  importCsv: (file) => {
+  importCsv: (file, importDate) => {
     const formData = new FormData();
     formData.append('file', file);
+    if (importDate) formData.append('importDate', importDate);
     return api.post('/contacts/import', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
     });
