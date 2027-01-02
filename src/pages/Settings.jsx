@@ -16,8 +16,6 @@ import {
   Image as ImageIcon,
   Phone,
   Star,
-  MessageSquareText,
-  RotateCcw,
 } from 'lucide-react';
 import {
   API_BASE_URL,
@@ -26,6 +24,11 @@ import {
 } from '../api/client.js';
 import { copyToClipboard, formatFullDateTime } from '../utils/format.js';
 import Modal from '../components/Modal.jsx';
+import AutoReplyBuilder, {
+  DEFAULT_AUTO_REPLIES,
+  formatPricingPreview,
+  normalizeAutoReplies,
+} from '../components/AutoReplyBuilder.jsx';
 import { useToast } from '../components/ToastContext.jsx';
 
 const EMPTY_PLAN_FORM = {
@@ -42,38 +45,6 @@ const EMPTY_PHONE_FORM = {
   phoneNumberId: '',
   isDefault: false,
 };
-
-const DEFAULT_AUTO_REPLIES = {
-  pricingHeader: 'Here are our FSSAI License Renewal Plans:',
-  pricingFooter: 'How would you like to proceed?',
-  pricingEmptyText: 'Please contact our team for the latest FSSAI renewal pricing.',
-  docsButtonTitle: 'Required Documents',
-  docsReplyText:
-    'Please share the following documents for your FSSAI License Renewal:\n1. Existing FSSAI License copy\n2. Aadhaar & PAN card\n3. Passport-size photo\n4. Address proof (electricity bill / rent agreement)\n\nYou can reply directly here with the documents or photos.',
-  renewButtonTitle: 'Start Renewal',
-  renewReplyText:
-    'Thank you! Our FSSAI compliance team has received your renewal request and will contact you shortly to complete the process.',
-};
-
-function formatPricingPreview(plans, autoReplies = DEFAULT_AUTO_REPLIES) {
-  const activePlans = (plans || []).filter((p) => p && p.isActive !== false);
-  if (activePlans.length === 0) {
-    return autoReplies.pricingEmptyText || DEFAULT_AUTO_REPLIES.pricingEmptyText;
-  }
-  const lines = activePlans.map((plan) => {
-    const price = Number(plan.priceInr || 0).toLocaleString('en-IN');
-    const note = plan.note && plan.note.trim() ? ` (${plan.note.trim()})` : '';
-    return `• ${plan.label}: ₹${price}${note}`;
-  });
-  const parts = [];
-  if (autoReplies.pricingHeader?.trim()) parts.push(autoReplies.pricingHeader.trim());
-  parts.push(...lines);
-  if (autoReplies.pricingFooter?.trim()) {
-    parts.push('');
-    parts.push(autoReplies.pricingFooter.trim());
-  }
-  return parts.join('\n');
-}
 
 export default function Settings() {
   const toast = useToast();
@@ -110,7 +81,6 @@ export default function Settings() {
 
   // Auto-Reply Messages & Buttons state
   const [autoReplies, setAutoReplies] = useState(DEFAULT_AUTO_REPLIES);
-  const [savingAutoReplies, setSavingAutoReplies] = useState(false);
 
   const webhookUrl = `${API_BASE_URL.replace(/\/$/, '')}/webhook`;
 
@@ -131,7 +101,7 @@ export default function Settings() {
       setHasAccessToken(Boolean(s.hasAccessToken));
       setPricingPlans(Array.isArray(s.pricingPlans) ? s.pricingPlans : []);
       setPhoneNumbers(Array.isArray(s.phoneNumbers) ? s.phoneNumbers : []);
-      setAutoReplies({ ...DEFAULT_AUTO_REPLIES, ...(s.autoReplies || {}) });
+      setAutoReplies(normalizeAutoReplies(s.autoReplies));
     } catch (err) {
       toast.error(getApiErrorMessage(err, 'Failed to load settings'));
     } finally {
@@ -147,22 +117,6 @@ export default function Settings() {
     () => formatPricingPreview(pricingPlans, autoReplies),
     [pricingPlans, autoReplies]
   );
-
-  const handleSaveAutoReplies = async (e) => {
-    e.preventDefault();
-    setSavingAutoReplies(true);
-    try {
-      const res = await settingsApi.updateAutoReplies(autoReplies);
-      if (res.data?.autoReplies) {
-        setAutoReplies({ ...DEFAULT_AUTO_REPLIES, ...res.data.autoReplies });
-      }
-      toast.success('Auto-reply messages & buttons saved');
-    } catch (err) {
-      toast.error(getApiErrorMessage(err, 'Failed to save auto-reply settings'));
-    } finally {
-      setSavingAutoReplies(false);
-    }
-  };
 
   const handleSave = async (e) => {
     e.preventDefault();
@@ -858,197 +812,33 @@ export default function Settings() {
               <div className="px-3.5 pb-2 flex justify-end text-[10px] text-slate-400">
                 10:02 AM
               </div>
-              <div className="border-t border-slate-100 divide-y divide-slate-100">
-                <div className="py-2.5 text-center text-xs font-medium text-[#00A5F4]">
-                  {autoReplies.docsButtonTitle || DEFAULT_AUTO_REPLIES.docsButtonTitle}
+              {autoReplies.buttons?.filter((b) => b.isActive !== false && b.title?.trim()).length > 0 && (
+                <div className="border-t border-slate-100 divide-y divide-slate-100">
+                  {autoReplies.buttons
+                    .filter((b) => b.isActive !== false && b.title?.trim())
+                    .slice(0, 3)
+                    .map((btn) => (
+                      <div
+                        key={btn.id}
+                        className="py-2.5 text-center text-xs font-medium text-[#00A5F4]"
+                      >
+                        {btn.title}
+                      </div>
+                    ))}
                 </div>
-                <div className="py-2.5 text-center text-xs font-medium text-[#00A5F4]">
-                  {autoReplies.renewButtonTitle || DEFAULT_AUTO_REPLIES.renewButtonTitle}
-                </div>
-              </div>
+              )}
             </div>
           </div>
         </div>
       </div>
 
-      {/* Customize Auto-Reply Buttons & Messages */}
-      <form
-        onSubmit={handleSaveAutoReplies}
-        className="bg-white rounded-xl border border-slate-200 overflow-hidden"
-      >
-        <div className="px-6 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-          <div>
-            <h2 className="text-[15px] font-semibold text-slate-900 flex items-center gap-2">
-              <MessageSquareText className="w-4 h-4 text-emerald-600" />
-              Customize Interactive Buttons &amp; Auto-Replies
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Edit the pricing intro/outro text, both WhatsApp reply button labels (max 20 chars), and the messages sent when tapped.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => setAutoReplies(DEFAULT_AUTO_REPLIES)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-slate-600 shrink-0"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            Reset Defaults
-          </button>
-        </div>
-
-        <div className="p-6 space-y-6">
-          {/* Pricing Intro / Outro / Empty Fallback */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                Pricing Message Header
-              </label>
-              <input
-                type="text"
-                value={autoReplies.pricingHeader}
-                onChange={(e) =>
-                  setAutoReplies({ ...autoReplies, pricingHeader: e.target.value })
-                }
-                placeholder="Here are our FSSAI License Renewal Plans:"
-                className="w-full h-10 px-3 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                Pricing Message Footer
-              </label>
-              <input
-                type="text"
-                value={autoReplies.pricingFooter}
-                onChange={(e) =>
-                  setAutoReplies({ ...autoReplies, pricingFooter: e.target.value })
-                }
-                placeholder="How would you like to proceed?"
-                className="w-full h-10 px-3 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1.5">
-              Fallback Message (when no pricing plans are active)
-            </label>
-            <input
-              type="text"
-              value={autoReplies.pricingEmptyText}
-              onChange={(e) =>
-                setAutoReplies({ ...autoReplies, pricingEmptyText: e.target.value })
-              }
-              placeholder="Please contact our team for the latest FSSAI renewal pricing."
-              className="w-full h-10 px-3 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
-            />
-          </div>
-
-          {/* Two Interactive Buttons + Their Reply Texts */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 pt-2 border-t border-slate-100">
-            {/* Button 1: DOCS_REQUIRED */}
-            <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-4 space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-slate-800">
-                  Button 1 <span className="font-mono text-[10px] text-slate-400 ml-1">(DOCS_REQUIRED)</span>
-                </span>
-                <span
-                  className={`text-[11px] tabular-nums ${
-                    autoReplies.docsButtonTitle.length >= 20
-                      ? 'text-red-600 font-medium'
-                      : 'text-slate-400'
-                  }`}
-                >
-                  {autoReplies.docsButtonTitle.length}/20
-                </span>
-              </div>
-              <input
-                type="text"
-                required
-                maxLength={20}
-                value={autoReplies.docsButtonTitle}
-                onChange={(e) =>
-                  setAutoReplies({ ...autoReplies, docsButtonTitle: e.target.value })
-                }
-                placeholder="Required Documents"
-                className="w-full h-9 px-3 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
-              />
-              <div>
-                <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                  Reply message sent when customer taps Button 1:
-                </label>
-                <textarea
-                  rows={5}
-                  required
-                  value={autoReplies.docsReplyText}
-                  onChange={(e) =>
-                    setAutoReplies({ ...autoReplies, docsReplyText: e.target.value })
-                  }
-                  className="w-full p-2.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 resize-y leading-relaxed"
-                />
-              </div>
-            </div>
-
-            {/* Button 2: PROCEED_RENEW */}
-            <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-4 space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-slate-800">
-                  Button 2 <span className="font-mono text-[10px] text-slate-400 ml-1">(PROCEED_RENEW)</span>
-                </span>
-                <span
-                  className={`text-[11px] tabular-nums ${
-                    autoReplies.renewButtonTitle.length >= 20
-                      ? 'text-red-600 font-medium'
-                      : 'text-slate-400'
-                  }`}
-                >
-                  {autoReplies.renewButtonTitle.length}/20
-                </span>
-              </div>
-              <input
-                type="text"
-                required
-                maxLength={20}
-                value={autoReplies.renewButtonTitle}
-                onChange={(e) =>
-                  setAutoReplies({ ...autoReplies, renewButtonTitle: e.target.value })
-                }
-                placeholder="Start Renewal"
-                className="w-full h-9 px-3 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
-              />
-              <div>
-                <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                  Reply message sent when customer taps Button 2:
-                </label>
-                <textarea
-                  rows={5}
-                  required
-                  value={autoReplies.renewReplyText}
-                  onChange={(e) =>
-                    setAutoReplies({ ...autoReplies, renewReplyText: e.target.value })
-                  }
-                  className="w-full p-2.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 resize-y leading-relaxed"
-                />
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex items-center justify-end">
-          <button
-            type="submit"
-            disabled={savingAutoReplies || loading}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#047857] hover:bg-[#059669] text-white text-sm font-medium disabled:opacity-60 transition-colors"
-          >
-            {savingAutoReplies ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <Save className="w-4 h-4" />
-            )}
-            Save Auto-Replies
-          </button>
-        </div>
-      </form>
+      {/* Interactive Button & Auto-Reply Flow Builder */}
+      <AutoReplyBuilder
+        autoReplies={autoReplies}
+        onChange={setAutoReplies}
+        pricingPlans={pricingPlans}
+        loading={loading}
+      />
 
       {/* Webhook Setup Card */}
       <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">

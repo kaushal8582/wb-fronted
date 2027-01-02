@@ -22,6 +22,10 @@ import {
   settingsApi,
 } from '../api/client.js';
 import { copyToClipboard } from '../utils/format.js';
+import AutoReplyBuilder, {
+  DEFAULT_AUTO_REPLIES,
+  normalizeAutoReplies,
+} from '../components/AutoReplyBuilder.jsx';
 import { useToast } from '../components/ToastContext.jsx';
 
 const DEFAULT_TEMPLATES = [
@@ -235,12 +239,16 @@ export default function Templates() {
   const [rules, setRules] = useState({ '30d': true, '7d': true, '1d': true });
   const [sendTime, setSendTime] = useState('10:00');
   const [savingSettings, setSavingSettings] = useState(false);
+  const [autoReplies, setAutoReplies] = useState(DEFAULT_AUTO_REPLIES);
+  const [pricingPlans, setPricingPlans] = useState([]);
 
   const loadSettings = useCallback(async () => {
     try {
       const res = await settingsApi.get();
       if (res.data?.reminderRules) setRules(res.data.reminderRules);
       if (res.data?.sendTime) setSendTime(res.data.sendTime);
+      setAutoReplies(normalizeAutoReplies(res.data?.autoReplies));
+      setPricingPlans(Array.isArray(res.data?.pricingPlans) ? res.data.pricingPlans : []);
     } catch (err) {
       toast.error(getApiErrorMessage(err, 'Failed to load scheduler settings'));
     }
@@ -424,6 +432,13 @@ export default function Templates() {
           ))}
         </div>
       </div>
+
+      {/* Interactive Button & Auto-Reply Flow Builder */}
+      <AutoReplyBuilder
+        autoReplies={autoReplies}
+        onChange={setAutoReplies}
+        pricingPlans={pricingPlans}
+      />
 
       {/* Template Preview Cards */}
       <div>
